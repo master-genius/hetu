@@ -200,9 +200,9 @@ body {
      正常情况下 applyThemeToUI 会在 settings 加载后立刻覆写这五个令牌。 */
   --mat-backdrop: none;
   --mat-tint: rgba(16, 21, 28, 0.94);
-  /* 液态玻璃整条边缘光路的强度基准（styles.css 液态玻璃段里 6 条 inset 阴影
-     的 alpha 都写成 calc(var(--mat-hi) * 系数)）。兜底 0 = 无光，与上面
-     「兜底自洽为 none 档」的原则一致：dataset 缺失时 liquid 规则不生效，
+  /* 液态玻璃整条边缘光路的强度基准（液态玻璃段里 4 条正向 inset 阴影
+     的 alpha 都写成 calc(var(--mat-hi) * 系数)，最大系数 0.62）。兜底 0 = 无光，
+     与上面「兜底自洽为 none 档」的原则一致：dataset 缺失时 liquid 规则不生效，
      这个 0 只在主题尚未下发时短暂存在。 */
   --mat-hi: 0;
   --mat-rim: color-mix(in srgb, var(--term-fg) 16%, transparent);
@@ -234,56 +234,62 @@ body {
      各浮层是否需要裁剪，仍由自己的规则决定。 */
 }
 
-/* 液态玻璃：边缘镜面光路 + 材料厚度。
+/* 液态玻璃：边缘光路 + 材料厚度（3.5.2 按 Apple 原始定义重做）。
  *
- * 设计依据 —— Apple Liquid Glass 的高光在**边缘**，不在中央：
- * 玻璃是一块有厚度的材料，光从侧面照射时只有朝向光源的那圈边缘会反射出
- * 一条细亮线（specular rim），材料内部几乎是均匀的。
+ * ⚠ 3.5.2 之前的实现有一处**模型性错误**，本次修正，改动理由记录在此以免回退：
  *
- * 早先版本做成了「指针跟随的中央径向光晕」，那是网页常见的卡片聚光灯
- * （glassmorphism card），与 Liquid Glass 不是一回事：它把整块面板底面从
- * 亮度 24 抬到 47（+95%），而文字最亮处只有 ~170，对比度被吃掉一半，
- * 观感就是「蒙了一层灰、字看不清」。中央光晕已移除。
+ * 上一版把高光写成「1px 硬线 + 三档柔带」，暗色下 alpha 达 0.494，实测 1px
+ * 亮度 173 而底色 19（9.1 倍，相邻 1 像素掉 110）。那不是玻璃，是**白色描边**
+ * （Mach band 还会强化）—— 物理对应物是抛光金属倒角或塑料分模线。
  *
- * 上一版又矫枉过正成「顶部 24% 高度一层均匀面纱」—— 能量落在**面**上，
- * 同样不是玻璃。真实产物实测阶梯剖面（WebKitGTK 2.54，终端底色，L 取 0–255，
- * 详见下方「光路」注释里的逐像素读数）：
- *     距顶边   面纱版    本版
- *       1px    110      173    ← 边缘该亮
- *      +4px     35       32    ← 面该迅速暗下去
- *     +10px     35       19    ← 已收敛到底色
- *     +40px     20       19
- *   面纱版从顶边一路衰减 40px、全程高于底色 75%，等价于在面板上部盖了一层
- *   接近均匀的纱；本版 8px 内收敛。结论：高光要**窄而亮**，不是**宽而淡**。
+ * 依据 Apple WWDC25「Meet Liquid Glass」原文（developer.apple.com/videos/play/
+ * wwdc2025/219/）：
+ *   · highlights 必须 **respond to geometry**；光是沿着材料轮廓**travel** 的。
+ *     圆角处法线连续旋转 ⇒ 那里最亮；直边法线恒定 ⇒ 那里较弱。
+ *     上一版恰好做反：四条直边各给一个恒定强度，圆角只被 border-radius 裁掉。
+ *   · **the resting state stay visually quiet**；「从内部发光」是 on interaction、
+ *     starting right under your fingertips。静息态不该常驻一条亮线。
+ *   · Liquid Glass 的本质是 **Lensing**（bend / shape / concentrate light），
+ *     而不是之前材料的 scattered light。高光被用来补偿缺失的折射，就会越调越亮
+ *     —— 这正是「光线总是过强」的机制性根因。
  *
- * 本引擎做不到的部分要说清楚：真正的 lensing（边缘折射位移，背后内容在
- * 边缘附近被弯曲放大）需要 backdrop-filter: url(#svgFilter)，而 WebKitGTK
- * 2.54 会静默丢弃该声明（实测：同滤镜用于元素自身 filter 时正常，用于
- * backdrop 时无效）。所以这里用「边缘明暗 + 内阴影厚度」表达玻璃的材料感，
- * 不假装有折射。
+ * 本次改法：不再用「1px 硬线 + 递减柔带」，改用**斜向偏移的 inset 阴影**。
+ * 斜向偏移的含义是：同一条阴影在上沿与左沿各画一道，并在左上圆角处自然叠加
+ * ⇒ 圆角比直边亮，正是「响应几何」；且偏移量递增 + 负 spread 使衰减走平滑
+ * 曲线（≥6px），不存在阶跃。
+ *
+ * 静息态目标（暗色，底色 L=19）：直边 ≈34、圆角 ≈42，即 ≤ 底色×2.2；
+ * 旧版 173 作废。数值由 --mat-hi 单点驱动（themes.ts），改一档即整体调亮暗。
+ *
+ * 本引擎做不到的部分仍要说清：真正的 lensing（边缘折射位移）需要
+ * backdrop-filter: url(#svgFilter)，WebKitGTK 2.54 会静默丢弃该声明（实测：
+ * 同滤镜用于元素自身 filter 时正常，用于 backdrop 时无效）。所以这里用
+ * 「边缘明暗 + 内阴影厚度」表达材料感，不假装有折射。另注：backdrop-filter
+ * 元素会成为 backdrop root，做不出「玻璃里嵌玻璃」，这也与 Apple「避免
+ * 玻璃叠玻璃」的分层原则一致。
  */
 :root[data-overlay-mat="liquid"]
   :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
   /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
      （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
 
-  /* 光路：光源在左上，故上沿最亮、左沿次之、右沿背离光源、下沿积暗。
-     上沿四层是「1px 硬高光 + 三档递减柔带」：硬线给玻璃的锐利边缘，
-     柔带让亮线不是硬描边、而是有厚度的受光面 —— 两者缺一则要么像描边、
-     要么像蒙纱。全部强度由 --mat-hi 派生（暗色 0.26 / 亮色 0.34，
-     见 themes.ts），改一档即整体调亮暗，不必逐个阴影改数。
-     系数 1.90 / 1.00 / 0.70 / 0.46 由阶梯实测反解。真实产物实测衰减：
-     暗色 1px→173、2px→63、4px→32、8px→19（底色 19，收敛 8px）。 */
+  /* 光路：光源在左上。
+     inset 阴影的偏移方向约定（与上方多条既有规则一致，勿改）：
+       正 y 偏移 ⇒ 画在**上**边；正 x 偏移 ⇒ 画在**左**边；
+       负偏移相反 ⇒ 画在**下/右**边。
+     所以「受光侧 = 左上」用正值，「背光侧 = 右下」用负值。
+     （⚠ 此处曾误写成负值表示左上，那会把光路整个翻到右下。）
+     四层递进：偏移递增 + 负 spread 递增 ⇒ 衰减走平滑曲线，无 1px 阶跃。 */
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 1.9)),
-    inset 0 2px 2px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 1)),
-    inset 0 4px 4px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.7)),
-    inset 0 8px 7px -6px rgba(255, 255, 255, calc(var(--mat-hi) * 0.46)),
-    inset 1px 0 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.54)),
-    inset -1px 0 0 rgba(0, 0, 0, 0.2),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.34),
-    inset 0 -4px 5px -3px rgba(0, 0, 0, 0.26),
-    inset 0 -11px 13px -10px rgba(0, 0, 0, 0.2),
+    /* 受光侧（上 + 左） */
+    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
+    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
+    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
+    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
+    /* 背光侧（下 + 右）积暗，给材料厚度（同样偏移衰减而非 1px 硬线） */
+    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
+    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
+    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18),
     /* 近影：贴边 1px 的实影，让材料「坐」在表面上而不是飘着 */
     0 1px 2px rgba(0, 0, 0, 0.34),
     /* 远影：由 --mat-shadow 按明暗基调给出，保持原有单层大投影的观感 */
